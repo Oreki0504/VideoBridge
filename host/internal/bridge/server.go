@@ -18,7 +18,90 @@ type Server struct {
 	mu         sync.Mutex
 	activeID   string
 	cancel     context.CancelFunc
+	queue      []*downloadTask
+	workers    int
+	running    map[string]context.CancelFunc
 	wg         sync.WaitGroup
+}
+
+type downloadTask struct {
+	requestID string
+	jobID     string
+	start     Start
+	cfg       Config
+	ready     chan struct{}
+}
+
+const maxConcurrentDownloads = 2
+const maxQueuedDownloads = 30
+
+func clearTaskCookies(task *downloadTask) {
+	for i := range task.start.Cookies {
+		task.start.Cookies[i] = Cookie{}
+	}
+	task.start.Cookies = nil
+}
+
+func (s *Server) hasDownloadsLocked() bool {
+	return s.activeID != "" || len(s.queue) > 0 || s.workers > 0
+}
+
+func (s *Server) runDownloadQueue(ctx context.Context, send func(string, string, any)) {
+	defer s.wg.Done()
+	for {
+		s.mu.Lock()
+		if ctx.Err() != nil || len(s.queue) == 0 {
+			s.workers--
+			s.mu.Unlock()
+			return
+		}
+		task := s.queue[0]
+		s.queue[0] = nil
+		s.queue = s.queue[1:]
+		jobCtx, cancel := context.WithCancel(ctx)
+		if s.running == nil {
+			s.running = make(map[string]context.CancelFunc)
+		}
+		s.running[task.jobID] = cancel
+		s.mu.Unlock()
+		// An existing worker can pick up the new task before the acceptance
+		// response is written. Do not emit start/progress ahead of acceptance.
+		select {
+		case <-task.ready:
+		case <-ctx.Done():
+		}
+		var files []string
+		var err error
+		if jobCtx.Err() != nil {
+			err = jobCtx.Err()
+		} else {
+			send(task.requestID, "download.started", map[string]any{"jobId": task.jobID})
+			files, err = Download(jobCtx, task.cfg, s.CookieRoot, task.start, func(p map[string]any) {
+				p["jobId"] = task.jobID
+				send(task.requestID, "download.progress", p)
+			})
+		}
+		clearTaskCookies(task)
+		cancel()
+		s.mu.Lock()
+		delete(s.running, task.jobID)
+		s.mu.Unlock()
+		if ctx.Err() != nil {
+			continue
+		}
+		switch {
+		case errors.Is(err, context.Canceled):
+			send(task.requestID, "download.cancelled", map[string]any{"jobId": task.jobID})
+		case err != nil && len(files) > 0:
+			f := asFailure(err)
+			send(task.requestID, "download.partial", map[string]any{"jobId": task.jobID, "files": files, "code": f.Code, "message": f.Message})
+		case err != nil:
+			f := asFailure(err)
+			send(task.requestID, "download.failed", map[string]any{"jobId": task.jobID, "code": f.Code, "message": f.Message})
+		default:
+			send(task.requestID, "download.completed", map[string]any{"jobId": task.jobID, "files": files})
+		}
+	}
 }
 
 func (s *Server) currentConfig() (Config, error) {
@@ -45,6 +128,14 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 		if s.cancel != nil {
 			s.cancel()
 		}
+		for _, cancel := range s.running {
+			cancel()
+		}
+		for i, task := range s.queue {
+			clearTaskCookies(task)
+			s.queue[i] = nil
+		}
+		s.queue = nil
 		s.mu.Unlock()
 		s.wg.Wait()
 	}()
@@ -89,7 +180,7 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 				continue
 			}
 			s.mu.Lock()
-			if s.activeID != "" {
+			if s.hasDownloadsLocked() {
 				s.mu.Unlock()
 				send(req.ID, "error", &Failure{"BUSY", "请等待当前下载或工具操作完成。"})
 				continue
@@ -128,7 +219,7 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 				continue
 			}
 			s.mu.Lock()
-			if s.activeID != "" {
+			if s.hasDownloadsLocked() {
 				s.mu.Unlock()
 				send(req.ID, "error", &Failure{"BUSY", "已有任务正在执行。"})
 				continue
@@ -170,43 +261,39 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 				send(req.ID, "error", asFailure(err))
 				continue
 			}
-			s.mu.Lock()
-			if s.activeID != "" {
-				s.mu.Unlock()
-				send(req.ID, "error", &Failure{"BUSY", "已有任务正在执行。"})
-				continue
-			}
 			var entropy [16]byte
 			if _, err := rand.Read(entropy[:]); err != nil {
-				s.mu.Unlock()
 				send(req.ID, "error", &Failure{"INTERNAL_ERROR", "无法创建任务 ID。"})
 				continue
 			}
 			jobID := hex.EncodeToString(entropy[:])
-			jobCtx, cancel := context.WithCancel(ctx)
-			s.activeID = jobID
-			s.cancel = cancel
-			s.mu.Unlock()
-			send(req.ID, "download.accepted", map[string]any{"jobId": jobID, "url": start.URL})
-			s.wg.Add(1)
-			go func(id, jobID string, start Start) {
-				defer s.wg.Done()
-				defer cancel()
-				files, err := Download(jobCtx, cfg, s.CookieRoot, start, func(p map[string]any) { p["jobId"] = jobID; send(id, "download.progress", p) })
-				s.mu.Lock()
-				s.activeID = ""
-				s.cancel = nil
+			task := &downloadTask{requestID: req.ID, jobID: jobID, start: start, cfg: cfg, ready: make(chan struct{})}
+			s.mu.Lock()
+			if s.activeID != "" {
 				s.mu.Unlock()
-				switch {
-				case errors.Is(err, context.Canceled):
-					send(id, "download.cancelled", map[string]any{"jobId": jobID})
-				case err != nil:
-					f := asFailure(err)
-					send(id, "download.failed", map[string]any{"jobId": jobID, "code": f.Code, "message": f.Message})
-				default:
-					send(id, "download.completed", map[string]any{"jobId": jobID, "files": files})
-				}
-			}(req.ID, jobID, start)
+				clearTaskCookies(task)
+				send(req.ID, "error", &Failure{"BUSY", "请等待当前下载或工具操作完成。"})
+				continue
+			}
+			if len(s.queue)+len(s.running) >= maxQueuedDownloads {
+				s.mu.Unlock()
+				clearTaskCookies(task)
+				send(req.ID, "error", &Failure{"QUEUE_FULL", "下载队列已满，请等待任务完成或取消排队任务。"})
+				continue
+			}
+			s.queue = append(s.queue, task)
+			position := len(s.queue) + len(s.running)
+			startWorker := s.workers < maxConcurrentDownloads
+			if startWorker {
+				s.workers++
+			}
+			s.mu.Unlock()
+			send(req.ID, "download.accepted", map[string]any{"jobId": jobID, "url": start.URL, "status": "queued", "position": position})
+			close(task.ready)
+			if startWorker {
+				s.wg.Add(1)
+				go s.runDownloadQueue(ctx, send)
+			}
 		case "download.cancel":
 			var p struct {
 				JobID string `json:"jobId"`
@@ -216,15 +303,30 @@ func (s *Server) Serve(in io.Reader, out io.Writer) error {
 				continue
 			}
 			s.mu.Lock()
-			found := s.activeID == p.JobID && s.cancel != nil
-			if found {
-				s.cancel()
+			cancel, running := s.running[p.JobID]
+			var queued *downloadTask
+			if running {
+				cancel()
+			} else {
+				for i, task := range s.queue {
+					if task.jobID == p.JobID {
+						queued = task
+						copy(s.queue[i:], s.queue[i+1:])
+						s.queue[len(s.queue)-1] = nil
+						s.queue = s.queue[:len(s.queue)-1]
+						clearTaskCookies(task)
+						break
+					}
+				}
 			}
 			s.mu.Unlock()
-			if !found {
+			if !running && queued == nil {
 				send(req.ID, "error", &Failure{"JOB_NOT_FOUND", "任务不存在或已结束。"})
 			} else {
 				send(req.ID, "download.cancelling", map[string]any{"jobId": p.JobID})
+				if queued != nil {
+					send(queued.requestID, "download.cancelled", map[string]any{"jobId": p.JobID})
+				}
 			}
 		default:
 			send(req.ID, "error", &Failure{"INVALID_REQUEST", "未知消息类型。"})

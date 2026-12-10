@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -68,10 +69,24 @@ func main() {
 	}
 	fmt.Println(`VB_PROGRESS {"status":"downloading","downloaded_bytes":50,"total_bytes":100,"speed":1024,"eta":1}`)
 	if os.Getenv("VB_FIXTURE_MODE") == "slow" {
-		time.Sleep(4 * time.Second)
+		delay := 4 * time.Second
+		if ms, err := strconv.Atoi(os.Getenv("VB_FIXTURE_DELAY_MS")); err == nil && ms > 0 && ms <= 30000 {
+			delay = time.Duration(ms) * time.Millisecond
+		}
+		time.Sleep(delay)
 	}
 	if os.Getenv("VB_FIXTURE_MODE") == "cancel" || os.Getenv("VB_FIXTURE_MODE") == "cancel-tree" {
 		time.Sleep(30 * time.Second)
+		return
+	}
+	if os.Getenv("VB_FIXTURE_MODE") == "subtitles-partial" {
+		path := filepath.Join(output, "fixture [dQw4w9WgXcQ].zh-Hant.srt")
+		if err := os.WriteFile(path, []byte("1\n00:00:00,000 --> 00:00:01,000\n正體中文\n"), 0600); err != nil {
+			os.Exit(4)
+		}
+		fmt.Fprintln(os.Stderr, "WARNING: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests synthetic-secret-never-log")
+		encoded, _ := json.Marshal(map[string]any{"id": "dQw4w9WgXcQ", "paths": []string{filepath.Join(output, "missing.en.srt"), path}})
+		fmt.Printf("VB_SUBS %s\n", encoded)
 		return
 	}
 	path := filepath.Join(output, "fixture [dQw4w9WgXcQ].mp4")

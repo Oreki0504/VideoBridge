@@ -9,6 +9,7 @@ Download videos, audio, GIFs, and subtitles from Chrome and Edge using yt-dlp an
 ## Features
 
 - Video quality and audio format selection, GIF conversion, and concurrent fragment downloads.
+- Add tasks from multiple pages: up to two downloads run at once, with the rest queued. Cancel each task independently.
 - SRT/WebVTT subtitles with language presets and optional auto-generated captions.
 - Browser session access with per-site authorization; no manual Cookie exports or browser restarts.
 - Automatic dependency setup, Stable/Nightly yt-dlp updates, and rollback.

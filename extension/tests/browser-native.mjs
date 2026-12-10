@@ -33,7 +33,7 @@ if(!real){
 const executablePath=channel==='chrome'?'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe':'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const context=await chromium.launchPersistentContext(path.join(testRoot,'profile'),{
  executablePath,headless:!interactive,ignoreDefaultArgs:['--disable-extensions'],args:['--enable-unsafe-extension-debugging'],
- env:{...process.env,LOCALAPPDATA:localAppData,VB_FIXTURE_MODE:'slow'},
+ env:{...process.env,LOCALAPPDATA:localAppData,VB_FIXTURE_MODE:'slow',VB_FIXTURE_DELAY_MS:'12000'},
 });
 const report={browser:channel,version:context.browser().version(),site,mode:interactive?'real-signed-in-ytdlp':real?'real-anonymous-ytdlp':'real-browser-synthetic-cookie',checks:[],outputDir};
 const reportName=`native-${channel}${isOther?'-'+site+'-gif':''}${interactive?'-signed-in':real?'-real':''}.json`;
@@ -108,7 +108,7 @@ try{
  const status=await popup.evaluate('chrome.runtime.sendMessage({type:"host.check"})');
  assert.equal(status.ok,true,JSON.stringify(status));
  assert.equal(status.data.health.tools.every(t=>t.available),true);
- assert.equal(status.data.health.version,'0.9.0');
+ assert.equal(status.data.health.version,'0.10.0');
  assert.ok(status.data.health.capabilities.includes('gif'));
  report.hostVersion=status.data.health.version;
  check('browser launches real Go Host and tool diagnostics');
@@ -125,32 +125,50 @@ try{
  }
  await popup.evaluate(isOther?'document.getElementById("download-type").value="gif";document.getElementById("gif-duration").value="5";document.getElementById("gif-width").value="320";document.getElementById("download").click()':'document.getElementById("quality").value="2160";document.getElementById("download").click()');
  const getState=async()=>popup.evaluate('chrome.runtime.sendMessage({type:"state.get"})');
- let first=await waitFor(async()=>{const s=await getState();return s.data?.jobs[0]},'accepted job');
+ let first=await waitFor(async()=>{const s=await getState();const job=s.data?.jobs[0];return job?.status==='running'?job:null},'started job');
  assert.equal(first.status,'running',JSON.stringify(first));
  check(isOther?site+' GIF 5 second request accepted through actual popup':'4K cap accepted through actual popup');
  if(!real){
   const cookieRoot=path.join(localAppData,'VideoBridge','cookie-tasks');
-  const dirs=await readdir(cookieRoot);assert.equal(dirs.length,1);
+  await waitFor(async()=>(await readdir(cookieRoot)).length===1,'first private cookie file');
   await popup.close();
-  await new Promise(resolve=>setTimeout(resolve,6000));
+  // Switch the same tab to a new media page while the first download continues.
+  await tab.goto('https://www.youtube.com/watch?v=jNQXAC9IVRw');
   popup=await openPopup();
-  const completed=(await getState()).data.jobs[0];
-  assert.equal(completed.status,'completed',JSON.stringify(completed));
-  assert.equal((await readdir(cookieRoot)).length,0);
-  check('closing popup preserves download, completion cleans cookie file');
-  await popup.evaluate('document.getElementById("download-type").value="audio";document.getElementById("audio-format").value="mp3";document.getElementById("audio-quality").value="320";document.getElementById("download").click()');
-  const second=await waitFor(async()=>{const s=await getState();return s.data?.jobs[1]},'second job');
-  assert.equal(second.status,'running');
+  assert.equal(await popup.evaluate('document.getElementById("download").disabled'),false);
+  await popup.evaluate('document.getElementById("download").click()');
+  const second=await waitFor(async()=>{const s=await getState();const job=s.data?.jobs[1];return job?.status==='running'?job:null},'second concurrent download');
+  assert.equal(second.url,'https://www.youtube.com/watch?v=jNQXAC9IVRw');
+  await waitFor(async()=>(await readdir(cookieRoot)).length===2,'two isolated cookie files');
+  const submit=()=>popup.evaluate('chrome.runtime.sendMessage({type:"download.start",options:{format:"best"}})');
+  assert.equal((await submit()).ok,true);
+  const third=await waitFor(async()=>{const s=await getState();return s.data?.jobs[2]},'queued third download');
+  assert.equal(third.status,'queued');
+  assert.equal((await submit()).ok,true);
+  const fourth=await waitFor(async()=>{const s=await getState();return s.data?.jobs[3]},'queued fourth download');
+  assert.equal(fourth.status,'queued');
+  assert.equal((await readdir(cookieRoot)).length,2);
+  await popup.evaluate(`chrome.runtime.sendMessage({type:"download.cancel",jobId:${JSON.stringify(fourth.jobId)}})`);
+  await waitFor(async()=>{const s=await getState();return s.data.jobs[3].status==='cancelled'},'cancel queued task');
   await popup.evaluate(`chrome.runtime.sendMessage({type:"download.cancel",jobId:${JSON.stringify(second.jobId)}})`);
-  await waitFor(async()=>{const s=await getState();return s.data.jobs[1].status==='cancelled'},'cancelled');
+  await waitFor(async()=>{const s=await getState();return s.data.jobs[1].status==='cancelled' && s.data.jobs[2].status==='running'},'cancel one running task and start next queued task');
+  assert.equal((await getState()).data.jobs[0].status,'running');
+  check('two concurrent downloads across pages; independent queued/running cancel; next task starts automatically');
+  await popup.close();
+  await new Promise(resolve=>setTimeout(resolve,14000));
+  popup=await openPopup();
+  const terminalJobs=(await getState()).data.jobs;
+  assert.deepEqual(terminalJobs.map(j=>j.status),['completed','cancelled','completed','cancelled']);
+  assert.notEqual(terminalJobs[0].files[0],terminalJobs[2].files[0]);
+  assert.equal((await readdir(outputDir)).length,2);
   assert.equal((await readdir(cookieRoot)).length,0);
-  check('MP3 320 kbps request accepted, cancel stops task and clears cookie file');
+  check('closing popup preserves both tasks, same-name outputs coexist, terminal jobs clean cookie/staging files');
   await context.clearCookies();
   const denied=await popup.evaluate('chrome.runtime.sendMessage({type:"download.start",options:{format:"best"}})');
   assert.equal(denied.ok,false);assert.equal(denied.code,'COOKIE_UNAVAILABLE');
   check('fresh cookie read rejects removed login cookie');
  }else{
-  const terminal=await waitFor(async()=>{const s=await getState();const j=s.data.jobs[0];return j.status!=='running'?j:null},'real video download',180000);
+  const terminal=await waitFor(async()=>{const s=await getState();const j=s.data.jobs[0];return !['running','queued'].includes(j.status)?j:null},'real video download',180000);
   report.download=terminal;
   if(terminal.status==='completed'){
    const media=JSON.parse(execFileSync(path.join(path.dirname(process.env.VB_FFMPEG),'ffprobe.exe'),['-v','error','-show_entries','format=duration,size:stream=codec_type,codec_name,width,height,nb_frames','-of','json',terminal.files[0]],{encoding:'utf8',windowsHide:true}));

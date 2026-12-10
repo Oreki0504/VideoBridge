@@ -60,7 +60,9 @@ func BuildArgs(s Start, outputDir, cookiePath, ffmpeg string) []string {
 		args = append(args, "--cookies", cookiePath)
 	}
 	if s.Options.Format == "subtitles" {
-		args = append(args, "--skip-download", "--ignore-no-formats-error", "--write-subs", "--sub-langs", s.Options.subtitleLanguages(),
+		// A failed caption must not abort the remaining languages or postprocessing.
+		// We still validate every reported file and surface partial/all failures below.
+		args = append(args, "--skip-download", "--ignore-no-formats-error", "--ignore-errors", "--write-subs", "--sub-langs", s.Options.subtitleLanguages(),
 			"--sub-format", s.Options.subtitleFormat()+"/best", "--convert-subs", s.Options.subtitleFormat(),
 			"--print", `after_video:VB_SUBS {"id":%(id)j,"paths":%(requested_subtitles.:.filepath)j}`)
 		if s.Options.SubtitleAuto {
@@ -101,7 +103,7 @@ func Classify(line string) *Failure {
 		return &Failure{"DRM_PROTECTED", "媒体受 DRM 保护，当前下载器不能下载。"}
 	case strings.Contains(s, "unsupported url"), strings.Contains(s, "no video formats found"), strings.Contains(s, "no video found"), strings.Contains(s, "does not contain any video"), strings.Contains(s, "no media found"):
 		return &Failure{"UNSUPPORTED_MEDIA", "yt-dlp 未识别到可下载的媒体。请打开具体播放页面，或更新 yt-dlp 后重试。"}
-	case strings.Contains(s, "po token"), strings.Contains(s, "po_token"), strings.Contains(s, "pot provider"), strings.Contains(s, "signature extraction"), strings.Contains(s, "nsig"), strings.Contains(s, "challenge solving"), strings.Contains(s, "javascript runtime"):
+	case strings.Contains(s, "po token"), strings.Contains(s, "po_token"), strings.Contains(s, "pot provider"), strings.Contains(s, "signature extraction"), strings.Contains(s, "signature solving"), strings.Contains(s, "nsig"), strings.Contains(s, "challenge solving"), strings.Contains(s, "javascript runtime"):
 		return &Failure{"EXTRACTOR_TOKEN_REQUIRED", "YouTube 提取或 PO Token / JavaScript 运行时要求未满足；请更新 yt-dlp 并检查其官方运行时与 Token 支持。"}
 	case strings.Contains(s, "cookie") && (strings.Contains(s, "invalid") || strings.Contains(s, "expired") || strings.Contains(s, "no longer valid") || strings.Contains(s, "could not") || strings.Contains(s, "failed")):
 		return &Failure{"COOKIE_REJECTED", "yt-dlp 报告 Cookie 不可用或已过期，请重新登录当前站点后重试。"}
@@ -111,9 +113,15 @@ func Classify(line string) *Failure {
 		return &Failure{"AUTH_REQUIRED", "站点要求登录、年龄验证或访问权限；Cookie 导出成功不等于具有该视频的权限。"}
 	case strings.Contains(s, "ffmpeg"), strings.Contains(s, "ffprobe"):
 		return &Failure{"MEDIA_PROCESSING_FAILED", "FFmpeg / FFprobe 媒体处理失败，请检查本地版本与视频格式。"}
-	case strings.Contains(s, "timed out"), strings.Contains(s, "connection"), strings.Contains(s, "http error"), strings.Contains(s, "unable to download"), strings.Contains(s, "proxy"), strings.Contains(s, "certificate"), strings.Contains(s, "name resolution"):
+	case strings.Contains(s, "http error 429"), strings.Contains(s, "too many requests"):
+		return &Failure{"RATE_LIMITED", "站点限制了请求频率（HTTP 429），请稍后重试，避免连续重复下载。"}
+	case strings.Contains(s, "http error 403"):
+		return &Failure{"ACCESS_DENIED", "站点拒绝了下载请求（HTTP 403）。请更新 yt-dlp；需要登录时，确认已开启当前站点会话。"}
+	case strings.Contains(s, "timed out"), strings.Contains(s, "timeout"):
+		return &Failure{"NETWORK_TIMEOUT", "下载请求超时，请检查网络或代理后重试。"}
+	case strings.Contains(s, "connection"), strings.Contains(s, "http error"), strings.Contains(s, "unable to download"), strings.Contains(s, "proxy"), strings.Contains(s, "certificate"), strings.Contains(s, "name resolution"):
 		return &Failure{"NETWORK_ERROR", "网络请求失败，请检查网络、代理及站点限制。"}
-	case strings.Contains(s, "unavailable"), strings.Contains(s, "removed"), strings.Contains(s, "not available"):
+	case !strings.Contains(s, "format is not available") && (strings.Contains(s, "unavailable") || strings.Contains(s, "removed") || strings.Contains(s, "not available")):
 		return &Failure{"VIDEO_UNAVAILABLE", "视频不可用，可能已移除或受到地区限制。"}
 	default:
 		return nil
@@ -131,7 +139,7 @@ func rank(code string) int {
 		return 4
 	case "MEDIA_PROCESSING_FAILED":
 		return 3
-	case "VIDEO_UNAVAILABLE":
+	case "VIDEO_UNAVAILABLE", "RATE_LIMITED", "ACCESS_DENIED", "NETWORK_TIMEOUT":
 		return 2
 	default:
 		return 1
@@ -139,13 +147,16 @@ func rank(code string) int {
 }
 
 type outputParser struct {
-	mu        sync.Mutex
-	pending   []byte
-	dropping  bool
-	failure   *Failure
-	files     []downloadedFile
-	outputDir string
-	progress  func(map[string]any)
+	mu              sync.Mutex
+	pending         []byte
+	dropping        bool
+	failure         *Failure
+	failureIsError  bool
+	sawError        bool
+	subtitleFailure *Failure
+	files           []downloadedFile
+	outputDir       string
+	progress        func(map[string]any)
 }
 
 func (p *outputParser) Write(data []byte) (int, error) {
@@ -220,8 +231,23 @@ func (p *outputParser) line(line string) {
 		}
 		return
 	}
-	if f := Classify(line); f != nil && (p.failure == nil || rank(f.Code) > rank(p.failure.Code)) {
-		p.failure = f
+	isError := strings.HasPrefix(line, "ERROR:")
+	isWarning := strings.HasPrefix(line, "WARNING:")
+	if isError {
+		p.sawError = true
+	}
+	lower := strings.ToLower(line)
+	f := Classify(line)
+	streamToken403 := p.failure != nil && p.failure.Code == "EXTRACTOR_TOKEN_REQUIRED" && !p.failureIsError &&
+		isError && f != nil && f.Code == "ACCESS_DENIED" && strings.Contains(lower, "video data")
+	if f != nil && !streamToken403 && (p.failure == nil || (isError && !p.failureIsError) || (isError == p.failureIsError && rank(f.Code) >= rank(p.failure.Code))) {
+		p.failure, p.failureIsError = f, isError
+	}
+	if (isError || (isWarning && (strings.Contains(lower, "unable") || strings.Contains(lower, "failed") || strings.Contains(lower, "error")))) && strings.Contains(lower, "subtitle") {
+		if f == nil {
+			f = &Failure{"SUBTITLE_DOWNLOAD_FAILED", "部分字幕未成功下载或转换，请重试或更换字幕格式。"}
+		}
+		p.noteSubtitleFailure(f)
 	}
 }
 
@@ -233,15 +259,18 @@ func Download(ctx context.Context, cfg Config, root string, s Start, progress fu
 	if f == "" || p == "" {
 		return nil, fail("FFMPEG_MISSING", "找不到 FFmpeg 或同目录的 FFprobe，请安装并配置。")
 	}
-	downloadDir := cfg.OutputDir
-	if s.Options.Format == "gif" || s.Options.Format == "subtitles" {
-		var err error
-		downloadDir, err = os.MkdirTemp(cfg.OutputDir, ".videobridge-"+s.Options.Format+"-")
-		if err != nil {
-			return nil, fail("OUTPUT_UNAVAILABLE", "无法创建下载临时目录。")
-		}
-		defer os.RemoveAll(downloadDir) // Only this generated, task-owned directory.
+	// Separate partial/merged files even when two tasks download the same URL.
+	// Publish completed media atomically into the configured output directory.
+	downloadDir, err := os.MkdirTemp(cfg.OutputDir, ".videobridge-"+s.Options.Format+"-")
+	if err != nil {
+		return nil, fail("OUTPUT_UNAVAILABLE", "无法创建下载临时目录。")
 	}
+	cleanDownloadDir := true
+	defer func() {
+		if cleanDownloadDir {
+			_ = os.RemoveAll(downloadDir) // Only this generated, task-owned directory.
+		}
+	}()
 	var cf *CookieFile
 	cookiePath := ""
 	if s.Mode == "always" {
@@ -266,7 +295,7 @@ func Download(ctx context.Context, cfg Config, root string, s Start, progress fu
 	cmd.Stdout = parser
 	cmd.Stderr = parser
 	cmd.Stdin = bytes.NewReader(nil)
-	err := runCommand(cmd)
+	err = runCommand(cmd)
 	parser.finish()
 	if cf != nil {
 		if cleanup := cf.Close(); cleanup != nil {
@@ -276,28 +305,31 @@ func Download(ctx context.Context, cfg Config, root string, s Start, progress fu
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if parser.failure != nil && parser.failure.Code == "MEMBERSHIP_REQUIRED" && s.Mode == "off" {
+		parser.failure = &Failure{"MEMBERSHIP_REQUIRED", "本次为匿名下载，站点要求会员或付费访问权限。请开启“使用当前站点会话”后重试；仅授予 Cookie 权限不会改变已关闭的会话开关。"}
+	}
+	if s.Options.Format == "subtitles" {
+		return finishSubtitleDownload(parser, cfg.OutputDir, s.Options, err)
+	}
 	if err != nil {
 		if parser.failure != nil {
-			if parser.failure.Code == "MEMBERSHIP_REQUIRED" && s.Mode == "off" {
-				return nil, fail("MEMBERSHIP_REQUIRED", "本次为匿名下载，站点要求会员或付费访问权限。请开启“使用当前站点会话”后重试；仅授予 Cookie 权限不会改变已关闭的会话开关。")
-			}
 			return nil, parser.failure
 		}
 		return nil, fail("DOWNLOAD_FAILED", "yt-dlp 执行失败。请检查版本、视频支持情况及本地工具配置。")
-	}
-	if s.Options.Format == "subtitles" {
-		if parser.failure != nil && parser.failure.Code == "SUBTITLE_DOWNLOAD_FAILED" {
-			return nil, parser.failure
-		}
-		return finishSubtitles(parser.files, cfg.OutputDir, s.Options)
 	}
 	if len(parser.files) == 0 {
 		return nil, fail("OUTPUT_NOT_FOUND", "yt-dlp 未返回可验证的输出文件。")
 	}
 	files := make([]string, 0, len(parser.files))
 	for _, file := range parser.files {
-		cleaned, err := finishFilename(file, s.Options)
+		destination := cfg.OutputDir
+		if s.Options.Format == "gif" {
+			destination = downloadDir
+		}
+		cleaned, err := finishFilenameTo(file, s.Options, destination)
 		if err != nil {
+			// Preserve completed media if publishing fails (e.g. a locked folder).
+			cleanDownloadDir = false
 			return nil, err
 		}
 		files = append(files, cleaned)

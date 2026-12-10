@@ -150,10 +150,44 @@ func TestArgsAndFailureClassification(t *testing.T) {
 	if strings.Contains(all, s.Cookies[0].Value) || args[len(args)-2] != "--" {
 		t.Fatal("secret or unsafe URL in args")
 	}
-	for input, code := range map[string]string{"ERROR: PO Token required": "EXTRACTOR_TOKEN_REQUIRED", "ERROR: cookies are no longer valid": "COOKIE_REJECTED", "Sign in to confirm you're not a bot": "AUTH_REQUIRED", "Connection timed out": "NETWORK_ERROR", "ffmpeg failed": "MEDIA_PROCESSING_FAILED"} {
+	for input, code := range map[string]string{"ERROR: PO Token required": "EXTRACTOR_TOKEN_REQUIRED", "ERROR: cookies are no longer valid": "COOKIE_REJECTED", "Sign in to confirm you're not a bot": "AUTH_REQUIRED", "Connection timed out": "NETWORK_TIMEOUT", "HTTP Error 429: Too Many Requests": "RATE_LIMITED", "HTTP Error 403: Forbidden": "ACCESS_DENIED", "ffmpeg failed": "MEDIA_PROCESSING_FAILED"} {
 		failure := Classify(input)
 		if failure == nil || failure.Code != code {
 			t.Fatalf("misclassified %s", input)
+		}
+	}
+	for _, tc := range []struct {
+		lines []string
+		want  string
+	}{
+		{
+			lines: []string{
+				"WARNING: [youtube] dQw4w9WgXcQ: n challenge solving failed: Some formats may be missing.",
+				"ERROR: [youtube] dQw4w9WgXcQ: Requested format is not available. Use --list-formats for a list of available formats",
+			},
+			want: "EXTRACTOR_TOKEN_REQUIRED",
+		},
+		{
+			lines: []string{
+				"WARNING: [youtube] dQw4w9WgXcQ: Signature solving failed: Some formats may be missing.",
+				"ERROR: unable to download video data: HTTP Error 403: Forbidden",
+			},
+			want: "EXTRACTOR_TOKEN_REQUIRED",
+		},
+		{
+			lines: []string{
+				"WARNING: [youtube] No supported JavaScript runtime could be found.",
+				"ERROR: [youtube] dQw4w9WgXcQ: Private video. Sign in if you've been granted access to this video",
+			},
+			want: "AUTH_REQUIRED",
+		},
+	} {
+		var p outputParser
+		for _, line := range tc.lines {
+			p.line(line)
+		}
+		if p.failure == nil || p.failure.Code != tc.want {
+			t.Fatalf("lines %v: got %v, want %s", tc.lines, p.failure, tc.want)
 		}
 	}
 }

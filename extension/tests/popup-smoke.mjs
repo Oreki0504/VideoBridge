@@ -56,7 +56,7 @@ try {
                 state.connected = true;
                 state.jobs = [{ jobId: 'fixture-1', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', status: 'running', phase: '下载中', percent: 42.6, speed: 8388608, eta: 16 }];
               }
-              if (request.type === 'download.cancel') state.jobs[0].status = 'cancelled';
+              if (request.type === 'download.cancel') state.jobs.find(job=>job.jobId===request.jobId).status = 'cancelled';
               return { ok: true, data: state };
             },
           },
@@ -79,6 +79,32 @@ try {
       await page.screenshot({ path: fileURLToPath(new URL(`../../docs/screenshots/popup-${channel}.png`, import.meta.url)), fullPage: true });
       await page.getByRole('button', { name: '取消', exact: true }).click();
       await page.getByText('任务已停止，临时 Cookie 已清理。', { exact: true }).waitFor();
+      await page.evaluate(()=>{
+        fixture.state.jobs=[
+          {jobId:'active',url:'https://www.youtube.com/watch?v=dQw4w9WgXcQ',status:'running',phase:'下载中',percent:23},
+          {jobId:'active-2',title:'第二个视频 <script>not code</script>',url:'https://www.youtube.com/watch?v=second',status:'running',phase:'下载中',percent:51},
+          ...Array.from({length:4},(_,i)=>({jobId:`queued-${i}`,url:`https://www.youtube.com/watch?v=queued${i}`,status:'queued',phase:'排队中'})),
+        ];fixture.publish();
+      });
+      assert.equal(await page.locator('#download').isEnabled(),true);
+      assert.equal(await page.locator('#update-check').isDisabled(),true);
+      assert.equal(await page.locator('.task.is-running').count(),2);
+      assert.equal(await page.locator('.task.is-queued').count(),4);
+      assert.equal(await page.locator('.task.is-queued progress').count(),0);
+      assert.equal(await page.locator('.task.is-running .task-source').first().textContent(),'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+      assert.equal(await page.locator('.task.is-running .task-source').last().textContent(),'第二个视频 <script>not code</script>');
+      assert.equal(await page.locator('.task-source script').count(),0);
+      assert.equal(await page.locator('#queue-summary').textContent(),'下载中 2 · 排队 4');
+      await page.locator('.task.is-queued').last().getByRole('button',{name:'取消',exact:true}).click();
+      assert.equal(await page.evaluate(()=>fixture.requests.filter(r=>r.type==='download.cancel').at(-1).jobId),'queued-3');
+      assert.equal(await page.locator('.task.is-running').count(),2);
+      assert.equal(await page.locator('.task.is-queued').count(),3);
+      await page.locator('.task.is-running').first().getByRole('button',{name:'取消',exact:true}).click();
+      assert.equal(await page.evaluate(()=>fixture.requests.filter(r=>r.type==='download.cancel').at(-1).jobId),'active');
+      assert.equal(await page.locator('.task.is-running').count(),1);
+      assert.equal(await page.locator('.task.is-queued').count(),3);
+      assert.equal(await page.locator('#queue-summary').textContent(),'下载中 1 · 排队 3');
+      await page.evaluate(()=>{fixture.state.jobs=[];fixture.publish();});
       const submitAndCancel = async expected => {
         await page.locator('#download').click();
         await page.getByRole('button', { name: '取消', exact: true }).waitFor();
@@ -172,7 +198,7 @@ try {
       // After reconnecting offline, local health alone must allow rollback.
       await page.evaluate(()=>{fixture.state.ytdlpUpdate=undefined;fixture.state.health.ytdlpCanRollback=true;fixture.publish();});
       assert.equal(await page.locator('#update-rollback').isEnabled(),true);
-      assert.equal(await page.locator('.version').textContent(),'0.9.0');
+      assert.equal(await page.locator('.version').textContent(),'0.10.0');
       await page.reload();
       assert.equal(await page.locator('#update-channel').inputValue(),'nightly');
       await page.locator('#grant').click();
@@ -275,6 +301,25 @@ try {
       });
       await page.getByText('Completed',{exact:true}).waitFor();
       await page.getByText('D:\\Downloads\\VideoBridge\\Example.zh-Hans.srt',{exact:true}).waitFor();
+      await page.evaluate(()=>{
+        Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{globalThis.copiedSubtitlePath=text;}}});
+        fixture.state.jobs=[{jobId:'subs',status:'partial',phase:'部分完成',files:['D:\\Downloads\\VideoBridge\\Example.zh-Hant.srt'],code:'RATE_LIMITED',error:'站点限制了请求频率（HTTP 429），请稍后重试，避免连续重复下载。'}];fixture.publish();
+      });
+      await page.getByText('Partially completed',{exact:true}).waitFor();
+      assert.match(await page.locator('.saved-files').textContent(),/Example.zh-Hant.srt/);
+      assert.match(await page.locator('.task p').last().textContent(),/rate limiting.*RATE_LIMITED/);
+      assert.equal(await page.locator('.task progress').count(),0);
+      assert.equal(await page.locator('#download').isEnabled(),true);
+      await page.getByRole('button',{name:'Copy path',exact:true}).click();
+      assert.equal(await page.evaluate(()=>globalThis.copiedSubtitlePath),'D:\\Downloads\\VideoBridge\\Example.zh-Hant.srt');
+      await page.locator('#lang-toggle').click();
+      await page.getByText('部分完成',{exact:true}).waitFor();
+      assert.match(await page.locator('.saved-files').textContent(),/^已保存以下字幕/);
+      await page.locator('#theme-toggle').click();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.screenshot({path:fileURLToPath(new URL(`../../docs/screenshots/subtitles-partial-light-${channel}.png`,import.meta.url)),fullPage:true});
+      await page.locator('#theme-toggle').click();
+      await page.locator('#lang-toggle').click();
       await page.evaluate(()=>{
         fixture.state.jobs=[{jobId:'subs',status:'failed',code:'SUBTITLES_UNAVAILABLE',error:'此视频没有所选语言的可用字幕；可尝试其他语言或开启自动字幕。Bilibili 弹幕不属于字幕。'}];fixture.publish();
       });

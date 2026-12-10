@@ -53,7 +53,13 @@ func TestWindowsCancellationKillsChildren(t *testing.T) {
 	defer cancel()
 	var child windows.Handle
 	_, err := Download(ctx, cfg, root, validStart(), func(_ map[string]any) {
-		data, readErr := os.ReadFile(filepath.Join(cfg.OutputDir, "child.pid"))
+		paths, _ := filepath.Glob(filepath.Join(cfg.OutputDir, ".videobridge-*", "child.pid"))
+		if len(paths) != 1 {
+			t.Error("child PID file not found in isolated task directory")
+			cancel()
+			return
+		}
+		data, readErr := os.ReadFile(paths[0])
 		if readErr == nil {
 			if pid, parseErr := strconv.ParseUint(string(data), 10, 32); parseErr == nil {
 				child, _ = windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))

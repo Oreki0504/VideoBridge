@@ -12,7 +12,7 @@
         <div class="header-meta">
           <button id="theme-toggle" class="theme-toggle" type="button" title="切换到浅色模式">☀ 浅色</button>
           <button id="lang-toggle" class="lang-toggle" type="button" title="Switch to English">EN</button>
-          <span class="version">0.9.0</span>
+          <span class="version">0.10.0</span>
         </div>
       </header>
       <section class="video" id="video-card">
@@ -167,6 +167,7 @@
       <button id="download" class="primary" disabled><span id="download-label">下载当前视频</span> <span aria-hidden="true">↓</span></button>
       <p id="message" role="status" aria-live="polite" hidden></p>
       <p id="setup-message" role="status" aria-live="polite" hidden></p>
+      <p id="queue-summary" class="queue-summary" role="status" hidden></p>
       <section id="tasks" aria-live="polite"></section>
       <details id="bridge-details" class="bridge-panel">
         <summary><span class="bridge-dot" id="bridge-dot"></span><span id="host-status">本地桥接 · 尚未检测</span></summary>
@@ -193,7 +194,7 @@
         </div>
       </details>
       <p id="scope-note" class="sr-only">适用于 yt-dlp 支持的媒体页面，也会尝试通用提取。每次仅下载一个条目；会员、地区、DRM 等限制仍可能影响结果。</p>
-      <footer><span id="footer-left">本地处理 · 单条目下载</span><span>CHROME / EDGE</span></footer>
+      <footer><span id="footer-left">本地处理 · 多任务下载</span><span>CHROME / EDGE</span></footer>
     </main><script type="module" src="./main.ts"></script>
   </body>
 </html>

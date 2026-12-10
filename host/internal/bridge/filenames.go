@@ -48,11 +48,15 @@ func windowsDeviceName(name string) bool {
 }
 
 func finishFilename(file downloadedFile, o Options) (string, error) {
+	return finishFilenameTo(file, o, filepath.Dir(file.Path))
+}
+
+func finishFilenameTo(file downloadedFile, o Options, outputDir string) (string, error) {
 	name := finishedName(file, o)
-	if name == filepath.Base(file.Path) {
+	if name == filepath.Base(file.Path) && filepath.Clean(outputDir) == filepath.Clean(filepath.Dir(file.Path)) {
 		return file.Path, nil
 	}
-	final, err := publishUnique(file.Path, filepath.Join(filepath.Dir(file.Path), name))
+	final, err := publishUnique(file.Path, filepath.Join(outputDir, name))
 	if err != nil {
 		return "", fail("OUTPUT_RENAME_FAILED", "媒体已下载，但整理文件名失败；原文件已保留，请检查文件占用和下载目录。")
 	}

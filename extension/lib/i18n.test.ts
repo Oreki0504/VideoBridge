@@ -40,6 +40,10 @@ describe('i18n helpers', () => {
 
   it('translates dynamic phases, setup messages, update status, and errors', () => {
     expect(translateDynamicText('下载中', 'en')).toBe('Downloading');
+    expect(translateDynamicText('部分完成', 'en')).toBe('Partially completed');
+    expect(translateDynamicText('站点限制了请求频率（HTTP 429），请稍后重试，避免连续重复下载。', 'en')).toContain('rate limiting');
+    expect(translateDynamicText('站点拒绝了下载请求（HTTP 403）。请更新 yt-dlp；需要登录时，确认已开启当前站点会话。', 'en')).toContain('HTTP 403');
+    expect(translateDynamicText('下载请求超时，请检查网络或代理后重试。', 'en')).toContain('timed out');
     expect(translateDynamicText('Downloading', 'zh')).toBe('下载中');
     expect(translateDynamicText('下载并校验 yt-dlp 2026.10.26…', 'en')).toBe('Downloading & verifying yt-dlp 2026.10.26…');
     expect(

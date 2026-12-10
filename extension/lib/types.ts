@@ -27,7 +27,8 @@ export interface HostEvent {
   payload: Record<string, unknown>;
 }
 export interface Job {
-  jobId: string; url: string; status: 'running' | 'completed' | 'failed' | 'cancelled';
+  jobId: string; url: string; status: 'queued' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
+  title?: string;
   phase: string; percent?: number; speed?: number; eta?: number;
   error?: string; code?: string; files?: string[];
 }

@@ -23,7 +23,7 @@ func TestSubtitleOptions(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := BuildArgs(start, t.TempDir(), "session.txt", "ffmpeg.exe")
-			if !slices.Contains(args, "--skip-download") || !slices.Contains(args, "--write-subs") || !slices.Contains(args, "--write-auto-subs") || slices.Contains(args, "-f") || argument(args, "--cookies") != "session.txt" {
+			if !slices.Contains(args, "--ignore-errors") || !slices.Contains(args, "--skip-download") || !slices.Contains(args, "--write-subs") || !slices.Contains(args, "--write-auto-subs") || slices.Contains(args, "-f") || argument(args, "--cookies") != "session.txt" {
 				t.Fatal("subtitle-only arguments lost", args)
 			}
 			if argument(args, "--convert-subs") != start.Options.subtitleFormat() || !strings.Contains(argument(args, "--sub-langs"), "-live_chat") {
@@ -72,7 +72,7 @@ func TestSubtitleOutputValidation(t *testing.T) {
 			raw, _ := json.Marshal(map[string]any{"id": "id", "paths": []string{path}})
 			parser := outputParser{outputDir: root}
 			parser.line("VB_SUBS " + string(raw))
-			if parser.failure == nil || len(parser.files) != 0 {
+			if parser.subtitleFailure == nil || len(parser.files) != 0 {
 				t.Fatal("accepted invalid output")
 			}
 		})

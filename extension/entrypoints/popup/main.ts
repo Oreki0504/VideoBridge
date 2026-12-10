@@ -214,17 +214,18 @@ async function permissionState() {
 function render(state: State) {
   lastState = state;
   const t = UI_TEXT[locale];
-  busy = toolSubmitting || !!state.installing || state.jobs.some(j => j.status === 'running'); updateButton();
+  busy = toolSubmitting || !!state.installing; updateButton();
+  const toolsBusy = busy || state.jobs.some(j => j.status === 'queued' || j.status === 'running');
   const setupText = translateDynamicText(state.setupMessage ?? '', locale);
   el('setup-message').textContent = setupText;
   el('setup-message').hidden = !setupText;
-  el<HTMLButtonElement>('check').disabled = busy;
-  el<HTMLButtonElement>('update-check').disabled = busy;
-  el<HTMLSelectElement>('update-channel').disabled = busy;
+  el<HTMLButtonElement>('check').disabled = toolsBusy;
+  el<HTMLButtonElement>('update-check').disabled = toolsBusy;
+  el<HTMLSelectElement>('update-channel').disabled = toolsBusy;
   const update = state.ytdlpUpdate;
   const matching = update?.channel === el<HTMLSelectElement>('update-channel').value;
-  el<HTMLButtonElement>('update-install').disabled = busy || !matching || !update?.updateAvailable;
-  el<HTMLButtonElement>('update-rollback').disabled = busy || !(update?.canRollback ?? state.health?.ytdlpCanRollback);
+  el<HTMLButtonElement>('update-install').disabled = toolsBusy || !matching || !update?.updateAvailable;
+  el<HTMLButtonElement>('update-rollback').disabled = toolsBusy || !(update?.canRollback ?? state.health?.ytdlpCanRollback);
   el('update-status').textContent = update && matching
     ? formatUpdateStatus(update, locale)
     : t.updateStatusDefault;
@@ -236,16 +237,22 @@ function render(state: State) {
     el('tools').textContent = formatToolsHealth(state.health, locale);
   }
   const container = el('tasks'); container.replaceChildren();
-  for (const job of state.jobs.slice(-3).reverse()) {
+  const activeJobs = state.jobs.filter(j => j.status === 'running' || j.status === 'queued');
+  const finishedJobs = state.jobs.filter(j => j.status !== 'running' && j.status !== 'queued').slice(-3).reverse();
+  const runningCount = activeJobs.filter(j => j.status === 'running').length;
+  const queuedCount = activeJobs.length - runningCount;
+  el('queue-summary').textContent = `${t.taskRunningCount} ${runningCount} · ${t.taskQueuedCount} ${queuedCount}`;
+  el('queue-summary').hidden = activeJobs.length === 0;
+  for (const job of [...activeJobs, ...finishedJobs]) {
     const article = document.createElement('article');
     article.className = `task is-${job.status}`;
     const head = document.createElement('div'); head.className = 'task-head';
     const title = document.createElement('span'); title.textContent = job.status === 'failed' ? t.downloadFailed : translateDynamicText(job.phase, locale); head.append(title);
-    if (job.status === 'running') {
+    if (job.status === 'running' || job.status === 'queued') {
       const cancel = document.createElement('button'); cancel.className = 'text-button'; cancel.type = 'button'; cancel.textContent = t.cancel;
       cancel.onclick = async () => { cancel.disabled = true; try { render(await send('download.cancel', { jobId: job.jobId })); } catch (e) { message((e as Error).message); cancel.disabled = false; } };
       head.append(cancel);
-    } else if (job.status === 'completed' && job.files?.length) {
+    } else if ((job.status === 'completed' || job.status === 'partial') && job.files?.length) {
       const copy = document.createElement('button'); copy.className = 'text-button'; copy.type = 'button'; copy.textContent = t.copyPath;
       copy.onclick = async () => {
         try {
@@ -256,6 +263,10 @@ function render(state: State) {
       head.append(copy);
     }
     article.append(head);
+    if (job.title || job.url) {
+      const source = document.createElement('p'); source.className = 'task-source'; source.textContent = job.title || job.url; source.title = job.url;
+      article.append(source);
+    }
     if (job.status === 'running' || job.status === 'completed') {
       const progress = document.createElement('progress'); progress.max = 100;
       if (job.percent !== undefined) progress.value = job.percent;
@@ -264,6 +275,12 @@ function render(state: State) {
     const detail = document.createElement('p');
     detail.textContent = job.error ? `${translateDynamicText(job.error, locale)} (${job.code})` : job.files?.join('\n') ?? `${job.percent?.toFixed(1) ?? '…'}%${job.speed ? ` · ${(job.speed / 1048576).toFixed(1)} MB/s` : ''}${job.eta ? formatEta(job.eta, locale) : ''}`;
     if (job.status === 'cancelled') detail.textContent = t.taskCancelledDetail;
+    if (job.status === 'queued') detail.textContent = t.taskQueuedDetail;
+    if (job.status === 'partial') {
+      const saved = document.createElement('p'); saved.className = 'saved-files';
+      saved.textContent = `${t.partialSaved}\n${job.files?.join('\n') ?? ''}`;
+      article.append(saved);
+    }
     article.append(detail); container.append(article);
   }
 }
