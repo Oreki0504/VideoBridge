@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -83,11 +84,11 @@ func TestExpandedDownloadOptions(t *testing.T) {
 }
 
 func TestFragmentConcurrency(t *testing.T) {
-	for _, format := range []string{"best", "audio"} {
+	for _, format := range []string{"best", "audio", "gif"} {
 		base := validStart()
 		base.Options = Options{Format: format}
 		baseArgs := BuildArgs(base, t.TempDir(), "", "ffmpeg.exe")
-		if argument(baseArgs, "--concurrent-fragments") != "1" {
+		if argument(baseArgs, "--concurrent-fragments") != "1" || slices.Contains(baseArgs, "--extractor-args") || slices.Contains(baseArgs, "--abort-on-unavailable-fragments") {
 			t.Fatal("legacy default changed")
 		}
 		for _, n := range []int{1, 4, 8, 16} {
@@ -99,6 +100,13 @@ func TestFragmentConcurrency(t *testing.T) {
 			args := BuildArgs(s, t.TempDir(), "", "ffmpeg.exe")
 			if argument(args, "--concurrent-fragments") != strconv.Itoa(n) {
 				t.Fatal("wrong concurrency")
+			}
+			if (n > 1) != (argument(args, "--extractor-args") == "youtube:formats=dashy") ||
+				(n > 1) != slices.Contains(args, "--abort-on-unavailable-fragments") {
+				t.Fatalf("unexpected YouTube fragment options for %s at %d: %v", format, n, args)
+			}
+			if argument(args, "-f") != argument(baseArgs, "-f") {
+				t.Fatal("concurrency changed format selection")
 			}
 			if argument(args, "--output") != argument(baseArgs, "--output") {
 				t.Fatal("concurrency changed media filename")
@@ -116,6 +124,30 @@ func TestFragmentConcurrency(t *testing.T) {
 		var options Options
 		if Decode([]byte(raw), &options) == nil {
 			t.Fatal("accepted wrong concurrency type")
+		}
+	}
+}
+
+func TestYouTubeFragmentScope(t *testing.T) {
+	for _, tc := range []struct {
+		url, format string
+		dashy       bool
+	}{
+		{"https://youtu.be/dQw4w9WgXcQ", "best", true},
+		{"https://m.youtube.com/shorts/dQw4w9WgXcQ", "gif", true},
+		{"https://music.youtube.com/watch?v=dQw4w9WgXcQ", "audio", true},
+		{"https://www.youtube.com/watch?v=dQw4w9WgXcQ", "subtitles", false},
+		{"https://www.youtube.com.example.org/watch?v=dQw4w9WgXcQ", "best", false},
+		{"https://www.bilibili.com/video/BV1234567890", "best", false},
+		{"https://x.com/example/status/123", "gif", false},
+	} {
+		s := Start{URL: tc.url, Mode: "off", Options: Options{Format: tc.format, ConcurrentFragments: 16}}
+		if err := Validate(&s); err != nil {
+			t.Fatalf("%s: %v", tc.url, err)
+		}
+		args := BuildArgs(s, t.TempDir(), "", "ffmpeg.exe")
+		if slices.Contains(args, "--extractor-args") != tc.dashy || slices.Contains(args, "--abort-on-unavailable-fragments") != tc.dashy {
+			t.Errorf("unexpected fragment options for %s (%s): %v", tc.url, tc.format, args)
 		}
 	}
 }

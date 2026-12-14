@@ -49,13 +49,19 @@ func outputSuffix(o Options) string {
 }
 
 func BuildArgs(s Start, outputDir, cookiePath, ffmpeg string) []string {
+	concurrency := s.Options.effectiveConcurrency()
 	args := []string{"--ignore-config", "--no-playlist", "--playlist-items", "1", "--no-cache-dir", "--newline", "--progress", "--progress-delta", "1", "--encoding", "utf-8", "--windows-filenames", "--trim-filenames", "180", "--no-simulate", "--no-overwrites",
 		// yt-dlp uses bare NA for missing template values, which is invalid JSON.
 		"--output-na-placeholder", "null",
-		"--concurrent-fragments", strconv.Itoa(s.Options.effectiveConcurrency()),
+		"--concurrent-fragments", strconv.Itoa(concurrency),
 		"--paths", outputDir, "--output", "%(title).160B [%(id)s]" + outputSuffix(s.Options) + ".%(ext)s", "--ffmpeg-location", filepath.Dir(ffmpeg),
 		"--progress-template", `download:VB_PROGRESS {"status":%(progress.status)j,"downloaded_bytes":%(progress.downloaded_bytes)j,"total_bytes":%(progress.total_bytes)j,"total_bytes_estimate":%(progress.total_bytes_estimate)j,"speed":%(progress.speed)j,"eta":%(progress.eta)j}`,
 		"--print", `after_move:VB_FILE {"path":%(filepath)j,"id":%(id)j}`}
+	if concurrency > 1 && s.Options.Format != "subtitles" && strings.HasPrefix(s.URL, youtubeBaseURL) {
+		// Validate normalizes YouTube aliases. Ask yt-dlp to split eligible HTTP
+		// streams into DASH byte ranges. Skipping a range would corrupt the file.
+		args = append(args, "--extractor-args", "youtube:formats=dashy", "--abort-on-unavailable-fragments")
+	}
 	if cookiePath != "" {
 		args = append(args, "--cookies", cookiePath)
 	}

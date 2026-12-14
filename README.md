@@ -35,6 +35,8 @@ Download the macOS ZIP and follow the [macOS installation guide](installer/macos
 2. For content requiring login, click **Grant** for the site and enable **Use current site session**. Permission alone does not enable session mode.
 3. Choose **Video**, **Audio Only**, **GIF**, or **Subtitles Only**, adjust the options, and start the download.
 
+On YouTube, selecting 4, 8, or 16 concurrent fragments lets VideoBridge split eligible HTTP video and audio streams into DASH fragments for parallel downloads. Actual concurrency depends on the number of fragments and network conditions. If a download fails, select 1 to retry with the original download method.
+
 Files default to `Downloads/VideoBridge` in your user folder. Downloads continue when the popup is closed. Subtitle availability depends on the site; speech transcription and Bilibili danmaku are not supported.
 
 ## Updates & troubleshooting

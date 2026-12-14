@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const youtubeBaseURL = "https://www.youtube.com/"
+
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 var videoID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 var cookieDomain = regexp.MustCompile(`^\.?([a-z0-9-]+\.)*youtube\.com$`)
@@ -192,7 +194,7 @@ func NormalizeURL(raw string) (string, error) {
 	if !videoID.MatchString(id) {
 		return "", errors.New("not a video")
 	}
-	return "https://www.youtube.com/watch?v=" + id, nil
+	return youtubeBaseURL + "watch?v=" + id, nil
 }
 
 func Validate(s *Start) error {
@@ -224,7 +226,7 @@ func Validate(s *Start) error {
 	}
 	auth := false
 	isX := strings.HasPrefix(s.URL, "https://x.com/")
-	isYouTube := strings.HasPrefix(s.URL, "https://www.youtube.com/")
+	isYouTube := strings.HasPrefix(s.URL, youtubeBaseURL)
 	roots := cookieRoots(s.URL)
 	seen := map[string]bool{}
 	for _, c := range s.Cookies {
