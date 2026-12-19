@@ -198,7 +198,7 @@ try {
       // After reconnecting offline, local health alone must allow rollback.
       await page.evaluate(()=>{fixture.state.ytdlpUpdate=undefined;fixture.state.health.ytdlpCanRollback=true;fixture.publish();});
       assert.equal(await page.locator('#update-rollback').isEnabled(),true);
-      assert.equal(await page.locator('.version').textContent(),'0.10.0');
+      assert.equal(await page.locator('.version').textContent(),'0.10.1');
       await page.reload();
       assert.equal(await page.locator('#update-channel').inputValue(),'nightly');
       await page.locator('#grant').click();

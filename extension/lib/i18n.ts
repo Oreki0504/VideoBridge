@@ -353,6 +353,7 @@ const EXACT_EN_MAP: Record<string, string> = {
   '部分完成': 'Partially completed',
   '已取消': 'Cancelled',
   '下载失败': 'Download failed',
+  '下载失败，正在重试…': 'Download failed, retrying…',
   // Setup & update progress
   '正在检测本地桥接…': 'Checking local bridge…',
   '正在自动补齐 yt-dlp / FFmpeg…': 'Automatically installing yt-dlp / FFmpeg…',

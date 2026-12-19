@@ -328,3 +328,31 @@ func TestDownloadProcessAndNativeSession(t *testing.T) {
 		}
 	})
 }
+
+func TestDownloadRetriesTransientFailure(t *testing.T) {
+	t.Setenv("VB_FIXTURE_MODE", "retry-network")
+	t.Setenv("VB_FIXTURE_RETRY_MARKER", filepath.Join(t.TempDir(), "retry.marker"))
+	tool := buildFixture(t)
+	cfg := fixtureConfig(t, tool)
+	root := t.TempDir()
+	if err := PrepareCookieRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	retries := 0
+	files, err := Download(ctx, cfg, root, validStart(), func(p map[string]any) {
+		if p["phase"] == "下载失败，正在重试…" {
+			retries++
+		}
+	})
+	if err != nil || len(files) != 1 || retries != 3 {
+		t.Fatalf("transient failure was not retried three times: files=%v retries=%d error=%v", files, retries, err)
+	}
+	if filepath.Base(files[0]) != "fixture.mp4" {
+		t.Fatalf("retry kept the ID filename: %v", files)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Fatal("task secret directory retained after retry")
+	}
+}

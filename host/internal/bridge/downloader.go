@@ -258,6 +258,60 @@ func (p *outputParser) line(line string) {
 }
 
 func Download(ctx context.Context, cfg Config, root string, s Start, progress func(map[string]any)) ([]string, error) {
+	defer func() {
+		// Do not retain the caller's Cookie snapshot after the task finishes.
+		for i := range s.Cookies {
+			s.Cookies[i] = Cookie{}
+		}
+		s.Cookies = nil
+	}()
+	for attempt := 0; attempt < downloadAttempts; attempt++ {
+		// downloadOnce deliberately clears the copy it consumes. Keep the
+		// original snapshot intact so a retry can create a fresh Cookie file.
+		current := s
+		if len(s.Cookies) > 0 {
+			current.Cookies = append([]Cookie(nil), s.Cookies...)
+		}
+		files, err := downloadOnce(ctx, cfg, root, current, progress)
+		if err == nil || !retryableDownloadFailure(err, files) || attempt+1 >= downloadAttempts {
+			return files, err
+		}
+		progress(map[string]any{"phase": "下载失败，正在重试…", "retry": attempt + 1, "retries": downloadAttempts - 1})
+		if !waitForDownloadRetry(ctx) {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, ctx.Err()
+}
+
+const downloadRetryCount = 3
+const downloadAttempts = downloadRetryCount + 1
+const downloadRetryDelay = time.Second
+
+func retryableDownloadFailure(err error, files []string) bool {
+	if err == nil || len(files) > 0 {
+		return false
+	}
+	switch asFailure(err).Code {
+	case "NETWORK_ERROR", "NETWORK_TIMEOUT", "DOWNLOAD_FAILED":
+		return true
+	default:
+		return false
+	}
+}
+
+func waitForDownloadRetry(ctx context.Context) bool {
+	timer := time.NewTimer(downloadRetryDelay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func downloadOnce(ctx context.Context, cfg Config, root string, s Start, progress func(map[string]any)) ([]string, error) {
 	y, f, p := cfg.ToolPaths()
 	if y == "" {
 		return nil, fail("YTDLP_MISSING", "找不到 yt-dlp，请安装并配置可执行文件路径。")
@@ -287,7 +341,7 @@ func Download(ctx context.Context, cfg Config, root string, s Start, progress fu
 		}
 		cookiePath = cf.Path
 	}
-	// Never retain the snapshot in task history or diagnostics.
+	// Never retain the snapshot in this attempt after the Cookie file is made.
 	for i := range s.Cookies {
 		s.Cookies[i] = Cookie{}
 	}

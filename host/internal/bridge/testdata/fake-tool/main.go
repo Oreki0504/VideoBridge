@@ -54,6 +54,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ERROR: Sign in to confirm your identity. synthetic-secret-never-log")
 		os.Exit(1)
 	}
+	if os.Getenv("VB_FIXTURE_MODE") == "retry-network" {
+		marker := os.Getenv("VB_FIXTURE_RETRY_MARKER")
+		if marker != "" {
+			attempts := 0
+			if data, err := os.ReadFile(marker); err == nil {
+				attempts, _ = strconv.Atoi(string(data))
+			}
+			if attempts < 3 {
+				_ = os.WriteFile(marker, []byte(strconv.Itoa(attempts+1)), 0600)
+				fmt.Fprintln(os.Stderr, "ERROR: Connection reset by peer")
+				os.Exit(1)
+			}
+		}
+	}
 	if os.Getenv("VB_FIXTURE_MODE") == "cancel-tree" {
 		exe, _ := os.Executable()
 		child := exec.Command(exe, "--child", filepath.Join(output, "child.pid"))

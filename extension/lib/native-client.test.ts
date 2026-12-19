@@ -74,8 +74,8 @@ it('rejects all pending requests, clears their timers, and reconnects on retry',
   const retry = client.request('host.status');
   expect(h.runtime.connectNative).toHaveBeenCalledTimes(2);
   const connection = h.connections[1]!;
-  connection.receive({ version: 1, id: connection.requests[0]!.id, type: 'host.status', payload: { version: '0.10.0' } });
-  await expect(retry).resolves.toMatchObject({ type: 'host.status', payload: { version: '0.10.0' } });
+  connection.receive({ version: 1, id: connection.requests[0]!.id, type: 'host.status', payload: { version: '0.10.1' } });
+  await expect(retry).resolves.toMatchObject({ type: 'host.status', payload: { version: '0.10.1' } });
   expect(client.connected).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
 });
